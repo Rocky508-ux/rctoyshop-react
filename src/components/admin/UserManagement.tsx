@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type MouseEvent } from 'react'
 import Alert from '@mui/material/Alert'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
@@ -17,6 +17,7 @@ import TableCell from '@mui/material/TableCell'
 import TableContainer from '@mui/material/TableContainer'
 import TableHead from '@mui/material/TableHead'
 import TableRow from '@mui/material/TableRow'
+import TextField from '@mui/material/TextField'
 import Typography from '@mui/material/Typography'
 import { deleteUser, getAllUsers, updateUser } from '../../api/adminUserApi'
 import { getApiErrorMessage } from '../../api/apiError'
@@ -55,6 +56,24 @@ function UserManagement({ onNotify }: UserManagementProps) {
   const [statusTarget, setStatusTarget] = useState<User | null>(null)
   /** 刪除的確認視窗，跟 statusTarget 同一套做法：null = 關著，某個 user = 正在問這一筆 */
   const [deleteTarget, setDeleteTarget] = useState<User | null>(null)
+
+  /*
+    「新增用戶」的視窗。
+
+    這個跟上面兩個不一樣 —— 新增不需要知道「是哪一筆」，所以存 true / false 就夠了。
+    上面兩個存的是 User 物件，是因為視窗裡要寫出使用者的名字。
+  */
+  const [addOpen, setAddOpen] = useState(false)
+
+  /*
+    表單的五個欄位，一個欄位一個 useState，跟 Register / Contact 一樣。
+    欄位名稱對齊後端的 UserCreateRequest：email、password、name、phone、birthday。
+  */
+  const [addEmail, setAddEmail] = useState('')
+  const [addPassword, setAddPassword] = useState('')
+  const [addName, setAddName] = useState('')
+  const [addPhone, setAddPhone] = useState('')
+  const [addBirthday, setAddBirthday] = useState('')
   /**
    * 確認鈕按下去之後、API 還沒回來的那段時間，用來把兩顆按鈕變灰。
    * 兩個視窗共用一個就夠了 —— 同時只會有一個視窗開著。
@@ -135,6 +154,21 @@ function UserManagement({ onNotify }: UserManagementProps) {
     }
   }
 
+  /**
+   * 打開新增視窗前先把五個欄位清空。
+   *
+   * 要清空是因為這些 state 不會自己歸零 —— 上次打字留下的東西會一直在，
+   * 不清的話第二次打開會看到上次輸入到一半的內容。
+   */
+  const handleOpenAdd = () => {
+    setAddEmail('')
+    setAddPassword('')
+    setAddName('')
+    setAddPhone('')
+    setAddBirthday('')
+    setAddOpen(true)
+  }
+
   /*
     不顯示自己 —— 管理員不應該在這裡停用或刪掉自己的帳號。
 
@@ -161,9 +195,22 @@ function UserManagement({ onNotify }: UserManagementProps) {
 
   return (
     <Box>
-      <Typography variant="h5" sx={{ mb: 3, fontWeight: 700 }}>
-        用戶管理
-      </Typography>
+      {/*
+        標題和「新增用戶」按鈕排成一列：
+        justifyContent="space-between" 把兩邊推到最左和最右，
+        alignItems="center" 讓按鈕跟標題的中線對齊。
+      */}
+      <Stack
+        direction="row"
+        sx={{ mb: 3, justifyContent: 'space-between', alignItems: 'center' }}
+      >
+        <Typography variant="h5" sx={{ fontWeight: 700 }}>
+          用戶管理
+        </Typography>
+        <Button variant="contained" onClick={handleOpenAdd}>
+          新增用戶
+        </Button>
+      </Stack>
 
       <TableContainer component={Paper} variant="outlined">
         <Table>
@@ -284,6 +331,97 @@ function UserManagement({ onNotify }: UserManagementProps) {
           >
             {submitting ? '刪除中…' : '確定刪除'}
           </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/*
+        新增用戶的視窗。
+
+        open 這次直接看 addOpen 這個 true / false，不用再寫 !== null。
+
+        fullWidth + maxWidth="sm" 讓視窗撐到固定寬度，
+        不然裡面只有幾個輸入框時，視窗會縮得很窄很醜。
+      */}
+      <Dialog open={addOpen} onClose={() => setAddOpen(false)} fullWidth maxWidth="sm">
+        <DialogTitle>新增用戶</DialogTitle>
+        <DialogContent>
+          {/*
+            Stack 預設就是直向排列，spacing={2} 是每個輸入框之間的間距。
+            最上面補 mt:1 是因為 TextField 的 label 浮在框線上方，
+            不留空間的話會被 DialogTitle 切到。
+
+            每個 TextField 都是同一組寫法：
+              value    = 現在的值（從 state 來）
+              onChange = 使用者打字時，把新的值寫回 state
+            這就是 Vue 的 v-model 拆成兩半，跟 Register 完全一樣。
+          */}
+          <Stack spacing={2} sx={{ mt: 1 }}>
+            <TextField
+              label="名稱"
+              value={addName}
+              onChange={(e) => setAddName(e.target.value)}
+              required
+              fullWidth
+            />
+            <TextField
+              label="Email"
+              type="email"
+              value={addEmail}
+              onChange={(e) => setAddEmail(e.target.value)}
+              required
+              fullWidth
+            />
+            {/* type="password" 讓打進去的字變成圓點 */}
+            <TextField
+              label="密碼"
+              type="password"
+              value={addPassword}
+              onChange={(e) => setAddPassword(e.target.value)}
+              required
+              fullWidth
+            />
+            <TextField
+              label="手機"
+              value={addPhone}
+              onChange={(e) => setAddPhone(e.target.value)}
+              placeholder="0912345678"
+              fullWidth
+            />
+            {/*
+              type="date" 會跳出瀏覽器內建的日曆選擇器。
+
+              slotProps 是「把設定轉交給 TextField 裡面的小零件」：
+                inputLabel → 上方那個 label，shrink 讓它固定縮在框線上，
+                             不然會跟預設顯示的 "年/月/日" 疊在一起
+                htmlInput  → 真正的 <input> 本身
+
+              預設只有按右邊那個小日曆圖示才會跳日曆。
+              showPicker() 是瀏覽器給 input 的方法，意思就是「現在把選擇器打開」，
+              掛在 onClick 上，點輸入框的任何地方都會跳出來。
+
+              onClick 要寫在 htmlInput 裡面，不能直接寫在 TextField 上 ——
+              TextField 最外層是一個 div，寫在外面的話 e.currentTarget 會是那個 div，
+              div 沒有 showPicker() 這個方法。
+            */}
+            <TextField
+              label="生日"
+              type="date"
+              value={addBirthday}
+              onChange={(e) => setAddBirthday(e.target.value)}
+              slotProps={{
+                inputLabel: { shrink: true },
+                htmlInput: {
+                  onClick: (e: MouseEvent<HTMLInputElement>) => e.currentTarget.showPicker(),
+                },
+              }}
+              fullWidth
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setAddOpen(false)}>取消</Button>
+          {/* ⚠️ 儲存還沒有 onClick，按了不會有反應 —— 下一步（③b）接 createUser API */}
+          <Button variant="contained">儲存</Button>
         </DialogActions>
       </Dialog>
     </Box>
