@@ -19,7 +19,7 @@ import Register from './views/Register'
 import ShoppingCart from './views/ShoppingCart'
 import Contact from './views/Contact'
 import MemberCenter from './views/MemberCenter'
-import UserManagement from './components/admin/UserManagement'
+import AdminTabsTemp from './components/admin/AdminTabsTemp'
 import AlertDemo from './views/AlertDemo' // ⚠️ 暫時的教學頁，看完就刪
 
 function App() {
@@ -180,15 +180,16 @@ function App() {
         />
         {/*
           ⚠️ 暫時的：Admin 外殼（側邊選單 + 四個分頁）還沒轉，
-          所以 /admin 先直接顯示用戶管理 —— Header 的「管理者後台」是連到這裡。
-          之後轉完 Admin.tsx 要改回 <Admin />，UserManagement 變成它的一個分頁。
+          所以 /admin 先顯示 AdminTabsTemp —— 用兩個分頁擺著用戶管理和商品管理。
+          Header 的「管理者後台」是連到這裡。
+          之後轉完 Admin.tsx 要改成 <Admin />，AdminTabsTemp.tsx 整個刪掉。
         */}
         <Route
           path="/admin"
           element={
             <RequireAuth requireAdmin>
               <Box sx={{ maxWidth: 1100, mx: 'auto', my: 6, px: 2 }}>
-                <UserManagement onNotify={handleNotify} />
+                <AdminTabsTemp onNotify={handleNotify} />
               </Box>
             </RequireAuth>
           }

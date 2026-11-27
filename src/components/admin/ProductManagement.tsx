@@ -1,0 +1,661 @@
+import { useCallback, useEffect, useState } from 'react'
+import Alert from '@mui/material/Alert'
+import Autocomplete from '@mui/material/Autocomplete'
+import Box from '@mui/material/Box'
+import Button from '@mui/material/Button'
+import Chip from '@mui/material/Chip'
+import CircularProgress from '@mui/material/CircularProgress'
+import Dialog from '@mui/material/Dialog'
+import DialogActions from '@mui/material/DialogActions'
+import DialogContent from '@mui/material/DialogContent'
+import DialogContentText from '@mui/material/DialogContentText'
+import DialogTitle from '@mui/material/DialogTitle'
+import MenuItem from '@mui/material/MenuItem'
+import Paper from '@mui/material/Paper'
+import Stack from '@mui/material/Stack'
+import Table from '@mui/material/Table'
+import TableBody from '@mui/material/TableBody'
+import TableCell from '@mui/material/TableCell'
+import TableContainer from '@mui/material/TableContainer'
+import TableHead from '@mui/material/TableHead'
+import TableRow from '@mui/material/TableRow'
+import TextField from '@mui/material/TextField'
+import Typography from '@mui/material/Typography'
+import { createProduct, deleteProduct, updateProduct } from '../../api/adminProductApi'
+import { getProducts } from '../../api/productApi'
+import { getApiErrorMessage } from '../../api/apiError'
+import type { Product, ProductCreateRequest, ProductUpdateRequest } from '../../types/product'
+
+interface ProductManagementProps {
+  /** 呼叫它會讓右上角跳一則通知。實作在 App.tsx */
+  onNotify: (message: string) => void
+}
+
+/**
+ * 工作室欄位的建議清單。對照舊版 ProductManagement.vue:62-71 的 <datalist>。
+ *
+ * 是「建議」不是「限制」—— 清單裡沒有的品牌一樣可以自己打進去。
+ */
+const STUDIO_OPTIONS = [
+  'Bandai (萬代)',
+  'Banpresto (眼鏡廠)',
+  'MegaHouse',
+  'Good Smile Company (GSC)',
+  'SEGA',
+  'Taito',
+  'Aniplex',
+  'Kotobukiya (壽屋)',
+]
+
+/** 商品類型。value 是存進資料庫的值，label 是畫面上顯示的字 */
+const TYPE_OPTIONS = [
+  { value: 'figure', label: '公仔 (Figure)' },
+  { value: 'model', label: '組裝模型 (Model)' },
+  { value: 'prize', label: '景品 (Prize)' },
+  { value: 'blindbox', label: '盒玩 (Blindbox)' },
+]
+
+/** 銷售標籤。第一個是空字串，代表「不給標籤」 */
+const TAG_OPTIONS = [
+  { value: '', label: '無' },
+  { value: 'new', label: '新品 (NEW)' },
+  { value: 'HOT', label: '熱銷 (HOT)' },
+  { value: '預購', label: '預購' },
+  { value: '現貨', label: '現貨' },
+]
+
+/**
+ * 找出要顯示在表格裡的那張圖。
+ *
+ * 規則照舊版 ProductManagement.vue:211-222：
+ * 先找標了 isMain 的那張，沒有就退而求其次用第一張，整個沒圖就回 null。
+ *
+ * `.find()` 回傳的是「找到的那個物件」或 undefined，不是 true / false。
+ */
+const getMainImagePath = (product: Product): string | null => {
+  if (!product.images || product.images.length === 0) {
+    return null
+  }
+  const main = product.images.find((image) => image.isMain)
+  return main ? main.imagePath : product.images[0].imagePath
+}
+
+/**
+ * 標籤要用什麼顏色。對照舊版的 getTagClass()，
+ * 只是舊版回傳 CSS class 名稱，這裡回傳 MUI Chip 的顏色名。
+ */
+const getTagColor = (tag: string): 'info' | 'error' | 'warning' | 'success' | 'default' => {
+  const lower = tag.toLowerCase().trim()
+  if (lower === 'new' || lower === '新品') return 'info'
+  if (lower === 'hot' || lower === '熱銷') return 'error'
+  if (lower === '預購') return 'warning'
+  if (lower === '現貨') return 'success'
+  return 'default'
+}
+
+/**
+ * 後台 → 商品管理。
+ *
+ * 跟 UserManagement 一樣放在 components/admin/ 而不是 views/ ——
+ * 舊版是 Admin.vue 用 <component :is> 切出來的子元件，沒有自己的路由。
+ */
+function ProductManagement({ onNotify }: ProductManagementProps) {
+  const [products, setProducts] = useState<Product[]>([])
+  const [loading, setLoading] = useState(true)
+  const [fetchError, setFetchError] = useState<string | null>(null)
+
+  /*
+    刪除的確認視窗。跟 UserManagement 的 deleteTarget 同一套做法 ——
+    存的不是 true / false，而是「哪一筆」：
+
+      null      = 視窗關著
+      某個 product = 視窗開著，而且正在問這一筆
+
+    一個 state 同時回答了「開不開」和「是誰」，視窗裡才寫得出商品名稱。
+
+    舊版 ProductManagement.vue:277 用的是瀏覽器內建的 confirm()，
+    長相跟網站完全不搭而且不能改字，這裡照 UserManagement 改成 MUI Dialog。
+  */
+  const [deleteTarget, setDeleteTarget] = useState<Product | null>(null)
+  /** 確定鈕按下去、API 還沒回來的那段時間，用來把按鈕變灰防止連點 */
+  const [submitting, setSubmitting] = useState(false)
+
+  /*
+    表單視窗。新增和編輯共用同一個 Dialog（照舊版 ProductManagement.vue 的做法），
+    所以要兩個 state 才講得清楚狀況：
+
+      formOpen   = 視窗開著沒
+      editTarget = 正在編輯誰。null 代表「這次是新增」
+
+    舊版用的是 showModal + isEditMode 兩個布林，
+    這裡第二個直接存那一筆商品，順便就有了 id（送 PUT 時要用）。
+
+    「現在是不是編輯模式」不另外存 state —— 它從 editTarget 算得出來，
+    就是你學過的「從別的 state 算得出來的，直接算不要存」。
+  */
+  const [formOpen, setFormOpen] = useState(false)
+  const [editTarget, setEditTarget] = useState<Product | null>(null)
+  const isEditMode = editTarget !== null
+
+  /*
+    11 個欄位各一個 useState，跟 Register / Contact / UserManagement 一樣。
+
+    ⚠️ price 和 stock 存的是「字串」不是數字 ——
+    輸入框吐出來的 e.target.value 永遠是字串，就算 type="number" 也一樣
+    （使用者可能正在刪到剩空字串，那一瞬間也不是合法的數字）。
+    所以先原樣存著，等按儲存時再用 Number() 轉成數字送給後端。
+  */
+  const [formName, setFormName] = useState('')
+  const [formStudio, setFormStudio] = useState('')
+  const [formPrice, setFormPrice] = useState('')
+  const [formStock, setFormStock] = useState('')
+  const [formEstimatedArrival, setFormEstimatedArrival] = useState('')
+  const [formType, setFormType] = useState('figure')
+  const [formTag, setFormTag] = useState('')
+  const [formScale, setFormScale] = useState('')
+  const [formDimensions, setFormDimensions] = useState('')
+  const [formMaterial, setFormMaterial] = useState('')
+  const [formDescription, setFormDescription] = useState('')
+
+  /*
+    抓列表拉成獨立的函式，因為之後②刪除、③儲存成功後都要再抓一次。
+
+    它被寫進下面 useEffect 的依賴陣列，所以要用 useCallback 包起來 ——
+    不包的話每次重新渲染都是一個新的函式，useEffect 會以為依賴變了而重跑。
+    這就是你在 UserManagement 收斂出的那兩步判準。
+  */
+  const loadProducts = useCallback(async () => {
+    try {
+      setLoading(true)
+      setFetchError(null)
+      const data = await getProducts()
+      setProducts(data)
+    } catch (err) {
+      setFetchError(getApiErrorMessage(err))
+      onNotify('無法獲取商品列表，請稍後再試')
+    } finally {
+      setLoading(false)
+    }
+  }, [onNotify])
+
+  useEffect(() => {
+    loadProducts()
+  }, [loadProducts])
+
+  /**
+   * 確認視窗按下「確定刪除」才會跑到這裡。
+   *
+   * 跟 UserManagement 的 handleConfirmDelete 幾乎一樣，
+   * 差別只有中間呼叫的是 deleteProduct，而且商品的 id 是字串不是數字。
+   */
+  const handleConfirmDelete = async () => {
+    // deleteTarget 的型別是 Product | null，不先擋掉 null 下面不能寫 deleteTarget.id
+    if (!deleteTarget) return
+
+    try {
+      setSubmitting(true)
+      await deleteProduct(deleteTarget.id)
+      onNotify(`商品「${deleteTarget.name}」已刪除`)
+      setDeleteTarget(null)
+      // 重抓一次，刪掉的那一列才會從表格消失
+      await loadProducts()
+    } catch (err) {
+      onNotify(getApiErrorMessage(err))
+    } finally {
+      // 放 finally，失敗時按鈕才不會永遠卡在灰色
+      setSubmitting(false)
+    }
+  }
+
+  /**
+   * 按「新增商品」：把 11 個欄位清空，editTarget 設成 null 代表新增模式。
+   *
+   * 要清空是因為這些 state 不會自己歸零 ——
+   * 不清的話，上次編輯某個商品留下的資料會出現在新增視窗裡。
+   */
+  const handleOpenAdd = () => {
+    setFormName('')
+    setFormStudio('')
+    setFormPrice('')
+    setFormStock('')
+    setFormEstimatedArrival('')
+    setFormType('figure')
+    setFormTag('')
+    setFormScale('')
+    setFormDimensions('')
+    setFormMaterial('')
+    setFormDescription('')
+    setEditTarget(null)
+    setFormOpen(true)
+  }
+
+  /**
+   * 按某一列的「編輯」：把那一筆的現有資料填進 11 個欄位。
+   *
+   * 跟 handleOpenAdd 剛好相反 —— 新增是清空，編輯是填入。
+   *
+   * 數字欄位要 String() 轉回字串，因為 state 存的是字串（見上面的註解）。
+   * 其他欄位補 `|| ''` 是因為資料庫裡可能是 null，
+   * 而 TextField 的 value 收到 null 會從「受控」變「不受控」，React 會警告。
+   */
+  const handleOpenEdit = (product: Product) => {
+    setFormName(product.name || '')
+    setFormStudio(product.studio || '')
+    setFormPrice(String(product.price ?? ''))
+    setFormStock(String(product.stock ?? ''))
+    setFormEstimatedArrival(product.estimatedArrival || '')
+    setFormType(product.type || 'figure')
+    setFormTag(product.tag || '')
+    setFormScale(product.scale || '')
+    setFormDimensions(product.dimensions || '')
+    setFormMaterial(product.material || '')
+    setFormDescription(product.description || '')
+    setEditTarget(product)
+    setFormOpen(true)
+  }
+
+  /**
+   * 表單按「儲存」。新增和編輯走的是同一個函式，
+   * 只有最後呼叫哪支 API 不一樣 —— 這就是共用一個 Dialog 的好處。
+   */
+  const handleSave = async () => {
+    /*
+      送出前自己擋一次必填。
+      TextField 的 required 只是畫面上那顆星號，它要配 <form> 的送出才會真的擋，
+      這裡沒有用 <form>，所以必須自己檢查。
+    */
+    if (!formName.trim()) {
+      onNotify('商品名稱為必填')
+      return
+    }
+
+    /*
+      字串轉數字。Number('') 會得到 0，Number('abc') 會得到 NaN，
+      兩種都不該送出去，所以用 Number.isNaN 擋掉後者、用 trim 的空值擋掉前者。
+    */
+    const price = Number(formPrice)
+    const stock = Number(formStock)
+    if (!formPrice.trim() || Number.isNaN(price) || price < 0) {
+      onNotify('價格必須是 0 或正整數')
+      return
+    }
+    if (!formStock.trim() || Number.isNaN(stock) || stock < 0) {
+      onNotify('庫存必須是 0 或正整數')
+      return
+    }
+
+    /*
+      空字串轉成 undefined，axios 轉 JSON 時會把這些欄位整個拿掉，後端收到 null
+      就當成「這次不改」。tag 是例外 —— 空字串就是「無標籤」這個有效選項。
+
+      ⚠️ images 這次完全不送（第④塊才做）。
+      對編輯來說這樣剛好：沒送就是不改，原本的圖片會原封不動留著。
+      對新增來說就是建出一筆沒有圖片的商品，表格會顯示「無圖」。
+    */
+    const payload: ProductCreateRequest | ProductUpdateRequest = {
+      name: formName.trim(),
+      price,
+      stock,
+      studio: formStudio.trim() || undefined,
+      estimatedArrival: formEstimatedArrival.trim() || undefined,
+      type: formType || undefined,
+      tag: formTag,
+      scale: formScale.trim() || undefined,
+      dimensions: formDimensions.trim() || undefined,
+      material: formMaterial.trim() || undefined,
+      description: formDescription.trim() || undefined,
+    }
+
+    try {
+      setSubmitting(true)
+      if (editTarget) {
+        const updated = await updateProduct(editTarget.id, payload)
+        onNotify(`商品「${updated.name}」已更新`)
+      } else {
+        const created = await createProduct(payload as ProductCreateRequest)
+        onNotify(`商品「${created.name}」已新增`)
+      }
+      setFormOpen(false)
+      // 重抓一次，表格才會跟著變
+      await loadProducts()
+    } catch (err) {
+      onNotify(getApiErrorMessage(err))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  if (loading) {
+    return (
+      <Box sx={{ display: 'flex', justifyContent: 'center', my: 8 }}>
+        <CircularProgress />
+      </Box>
+    )
+  }
+
+  if (fetchError) {
+    return <Alert severity="error">{fetchError}</Alert>
+  }
+
+  return (
+    <Box>
+      <Stack
+        direction="row"
+        sx={{ mb: 3, justifyContent: 'space-between', alignItems: 'center' }}
+      >
+        <Typography variant="h5" sx={{ fontWeight: 700 }}>
+          商品管理
+        </Typography>
+        <Button variant="contained" onClick={handleOpenAdd}>
+          新增商品
+        </Button>
+      </Stack>
+
+      <TableContainer component={Paper} variant="outlined">
+        <Table>
+          <TableHead>
+            <TableRow sx={{ bgcolor: 'grey.100' }}>
+              <TableCell sx={{ width: 80 }}>圖片</TableCell>
+              <TableCell>名稱</TableCell>
+              <TableCell>工作室</TableCell>
+              <TableCell>分類</TableCell>
+              <TableCell>標籤</TableCell>
+              <TableCell align="right">價格</TableCell>
+              <TableCell align="right">庫存</TableCell>
+              <TableCell align="right">操作</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {products.length === 0 ? (
+              <TableRow>
+                {/* colSpan 讓這一格橫跨八個欄位，文字才能置中在整個表格 */}
+                <TableCell colSpan={8} align="center" sx={{ py: 5 }}>
+                  <Typography color="text.secondary">目前沒有商品</Typography>
+                </TableCell>
+              </TableRow>
+            ) : (
+              products.map((product) => {
+                // map 這裡改用大括號 + return，是為了先算出主圖再畫
+                const imagePath = getMainImagePath(product)
+
+                return (
+                  <TableRow key={product.id} hover>
+                    <TableCell>
+                      {imagePath ? (
+                        /*
+                          Box component="img" = 畫出來是 <img>，但可以用 sx 寫樣式。
+                          objectFit: 'contain' 讓圖片完整塞進 56x56 不被裁切，
+                          直式橫式的商品圖才不會變形。
+                        */
+                        <Box
+                          component="img"
+                          src={imagePath}
+                          alt={product.name}
+                          sx={{
+                            width: 56,
+                            height: 56,
+                            objectFit: 'contain',
+                            borderRadius: 1,
+                            bgcolor: 'grey.50',
+                          }}
+                        />
+                      ) : (
+                        <Box
+                          sx={{
+                            width: 56,
+                            height: 56,
+                            borderRadius: 1,
+                            bgcolor: 'grey.100',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Typography variant="caption" color="text.secondary">
+                            無圖
+                          </Typography>
+                        </Box>
+                      )}
+                    </TableCell>
+                    <TableCell>{product.name}</TableCell>
+                    {/* 工作室可能是空的，舊版就是沒填顯示一個橫槓 */}
+                    <TableCell>{product.studio || '-'}</TableCell>
+                    <TableCell>{product.type}</TableCell>
+                    <TableCell>
+                      {product.tag ? (
+                        <Chip size="small" label={product.tag} color={getTagColor(product.tag)} />
+                      ) : null}
+                    </TableCell>
+                    {/*
+                      toLocaleString() 把 1990 變成 "1,990"，自動加千分位逗號。
+                      舊版 ProductManagement.vue:34 用的也是這個。
+                    */}
+                    <TableCell align="right">NT$ {product.price.toLocaleString()}</TableCell>
+                    <TableCell align="right">{product.stock}</TableCell>
+                    <TableCell align="right">
+                      <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          // 包一層箭頭函式，才是「被按的時候才拿這一筆去跑」
+                          onClick={() => handleOpenEdit(product)}
+                        >
+                          編輯
+                        </Button>
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          color="error"
+                          // 不是「現在就刪」，是「被按的時候才把這一筆存進 deleteTarget」
+                          onClick={() => setDeleteTarget(product)}
+                        >
+                          刪除
+                        </Button>
+                      </Stack>
+                    </TableCell>
+                  </TableRow>
+                )
+              })
+            )}
+          </TableBody>
+        </Table>
+      </TableContainer>
+
+      {/*
+        刪除的確認視窗。它從頭到尾都寫在這裡、一直存在，
+        open 是 true 才顯示出來 —— 不是按下按鈕的時候才「叫出」一個視窗。
+
+        刪除是救不回來的（連同商品的圖片一起被後端級聯刪除），
+        所以確定鈕用 color="error" 染紅，文案也寫明「無法復原」。
+      */}
+      <Dialog open={deleteTarget !== null} onClose={() => setDeleteTarget(null)}>
+        <DialogTitle>確認刪除</DialogTitle>
+        <DialogContent>
+          <DialogContentText>
+            確定要刪除商品「{deleteTarget?.name}」嗎？此操作無法復原。
+          </DialogContentText>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDeleteTarget(null)} disabled={submitting}>
+            取消
+          </Button>
+          <Button
+            onClick={handleConfirmDelete}
+            variant="contained"
+            color="error"
+            disabled={submitting}
+          >
+            {submitting ? '刪除中…' : '確定刪除'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/*
+        新增 / 編輯共用的表單視窗。
+
+        標題用 isEditMode 切換，底下的欄位兩種模式完全一樣 ——
+        差別只在打開時填什麼（handleOpenAdd 清空 / handleOpenEdit 填入）
+        和儲存時呼叫哪支 API。
+      */}
+      <Dialog open={formOpen} onClose={() => setFormOpen(false)} fullWidth maxWidth="md">
+        <DialogTitle>{isEditMode ? '編輯商品' : '新增商品'}</DialogTitle>
+        <DialogContent>
+          <Typography variant="subtitle2" sx={{ mt: 2, mb: 1, fontWeight: 700 }}>
+            📦 基本資訊
+          </Typography>
+
+          {/*
+            Stack 預設直向排，spacing 是每一列之間的間距。
+            裡面再包 direction="row" 的 Stack 就是「這幾個欄位排成一橫列」，
+            對照舊版的 <div class="form-row">。
+          */}
+          <Stack spacing={2} sx={{ mt: 1 }}>
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+              <TextField
+                label="商品名稱"
+                value={formName}
+                onChange={(e) => setFormName(e.target.value)}
+                required
+                fullWidth
+                placeholder="例如：海賊王 魯夫"
+              />
+              {/*
+                Autocomplete 對應舊版的 <input list> + <datalist>：
+                一個可以打字、同時會跳出建議清單的輸入框。
+
+                freeSolo = 清單以外的值也能用（不加的話只能從八個品牌裡選）。
+                它有兩套 onChange：
+                  onInputChange → 使用者「打字」時觸發，這才是我們要的
+                  onChange      → 使用者「選中清單裡某一項」時觸發
+                兩個都要接，不然自己打的字存不進去。
+              */}
+              <Autocomplete
+                freeSolo
+                options={STUDIO_OPTIONS}
+                value={formStudio}
+                onChange={(_event, newValue) => setFormStudio(newValue || '')}
+                onInputChange={(_event, newValue) => setFormStudio(newValue)}
+                fullWidth
+                renderInput={(params) => (
+                  <TextField {...params} label="工作室/品牌" placeholder="選擇或輸入品牌..." />
+                )}
+              />
+            </Stack>
+
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+              <TextField
+                label="價格"
+                type="number"
+                value={formPrice}
+                onChange={(e) => setFormPrice(e.target.value)}
+                required
+                fullWidth
+              />
+              <TextField
+                label="庫存"
+                type="number"
+                value={formStock}
+                onChange={(e) => setFormStock(e.target.value)}
+                required
+                fullWidth
+              />
+              <TextField
+                label="預計出貨"
+                value={formEstimatedArrival}
+                onChange={(e) => setFormEstimatedArrival(e.target.value)}
+                fullWidth
+                placeholder="例如：2025 Q3"
+              />
+            </Stack>
+
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+              {/*
+                TextField 加上 select 就變成下拉選單，對照舊版的 <select>。
+                選項用 map 把 TYPE_OPTIONS 畫成一排 MenuItem。
+                key 用 value 是因為它唯一而且穩定。
+              */}
+              <TextField
+                select
+                label="商品類型"
+                value={formType}
+                onChange={(e) => setFormType(e.target.value)}
+                fullWidth
+              >
+                {TYPE_OPTIONS.map((option) => (
+                  <MenuItem key={option.value} value={option.value}>
+                    {option.label}
+                  </MenuItem>
+                ))}
+              </TextField>
+              <TextField
+                select
+                label="銷售標籤"
+                value={formTag}
+                onChange={(e) => setFormTag(e.target.value)}
+                fullWidth
+              >
+                {TAG_OPTIONS.map((option) => (
+                  <MenuItem key={option.value} value={option.value}>
+                    {option.label}
+                  </MenuItem>
+                ))}
+              </TextField>
+            </Stack>
+          </Stack>
+
+          {/* ⚠️ 商品圖片集是第④塊，還沒做 */}
+
+          <Typography variant="subtitle2" sx={{ mt: 4, mb: 1, fontWeight: 700 }}>
+            📏 規格詳情 (選填)
+          </Typography>
+
+          <Stack spacing={2} sx={{ mt: 1 }}>
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+              <TextField
+                label="比例"
+                value={formScale}
+                onChange={(e) => setFormScale(e.target.value)}
+                fullWidth
+                placeholder="例如：1/6"
+              />
+              <TextField
+                label="尺寸"
+                value={formDimensions}
+                onChange={(e) => setFormDimensions(e.target.value)}
+                fullWidth
+                placeholder="例如：H:30cm"
+              />
+              <TextField
+                label="材質"
+                value={formMaterial}
+                onChange={(e) => setFormMaterial(e.target.value)}
+                fullWidth
+                placeholder="例如：PVC, 樹脂"
+              />
+            </Stack>
+
+            {/* multiline + rows 讓它變成可以打好幾行的大方塊，對照舊版的 <textarea> */}
+            <TextField
+              label="商品描述"
+              value={formDescription}
+              onChange={(e) => setFormDescription(e.target.value)}
+              multiline
+              rows={3}
+              fullWidth
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setFormOpen(false)} disabled={submitting}>
+            取消
+          </Button>
+          <Button onClick={handleSave} variant="contained" disabled={submitting}>
+            {submitting ? '儲存中…' : '儲存'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </Box>
+  )
+}
+
+export default ProductManagement
