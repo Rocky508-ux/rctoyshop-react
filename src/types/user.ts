@@ -11,6 +11,23 @@ export interface User {
 }
 
 /**
+ * 對應後端 UserCreateRequest.java —— 註冊 / 管理員新增使用者時送出去的資料。
+ *
+ * 跟 UserUpdateRequest 最大的差別是**沒有 `?`**：
+ * 新增是從無到有，email / password / name 後端標了 @NotBlank，一定要帶。
+ * phone 和 birthday 後端只檢查格式、沒有 @NotBlank，所以是選填。
+ *
+ * 沒有 id / role / status / createdAt —— 這些後端自己決定，不讓前端指定。
+ */
+export interface UserCreateRequest {
+  email: string
+  password: string
+  name: string
+  phone?: string
+  birthday?: string
+}
+
+/**
  * 對應後端 UserUpdateRequest.java —— 一般使用者更新自己的資料。
  *
  * 每個欄位都是選填（`?`），因為後端是「null 代表這次不改這一項」。

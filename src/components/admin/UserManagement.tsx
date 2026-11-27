@@ -19,9 +19,9 @@ import TableHead from '@mui/material/TableHead'
 import TableRow from '@mui/material/TableRow'
 import TextField from '@mui/material/TextField'
 import Typography from '@mui/material/Typography'
-import { deleteUser, getAllUsers, updateUser } from '../../api/adminUserApi'
+import { createUser, deleteUser, getAllUsers, updateUser } from '../../api/adminUserApi'
 import { getApiErrorMessage } from '../../api/apiError'
-import type { User } from '../../types/user'
+import type { AdminUserUpdateRequest, User, UserCreateRequest } from '../../types/user'
 
 interface UserManagementProps {
   /** 呼叫它會讓右上角跳一則通知。實作在 App.tsx */
@@ -74,9 +74,29 @@ function UserManagement({ onNotify }: UserManagementProps) {
   const [addName, setAddName] = useState('')
   const [addPhone, setAddPhone] = useState('')
   const [addBirthday, setAddBirthday] = useState('')
+
+  /*
+    「編輯用戶」的視窗。
+
+    這個跟新增不一樣，回到 statusTarget / deleteTarget 那一套存「哪一筆」——
+    因為編輯一定是針對某個人，送 API 時需要他的 id。
+
+      null    = 視窗關著
+      某個 user = 視窗開著，而且正在編輯這一筆
+
+    四個欄位的暫存 state 跟 MemberCenter 的 edit* 同一個做法：
+    使用者在視窗裡打的字先存在這裡，按「取消」就整包丟掉，
+    editTarget 裡那一筆原始資料從頭到尾不會被動到。
+  */
+  const [editTarget, setEditTarget] = useState<User | null>(null)
+  const [editName, setEditName] = useState('')
+  const [editEmail, setEditEmail] = useState('')
+  const [editPhone, setEditPhone] = useState('')
+  const [editBirthday, setEditBirthday] = useState('')
+
   /**
    * 確認鈕按下去之後、API 還沒回來的那段時間，用來把兩顆按鈕變灰。
-   * 兩個視窗共用一個就夠了 —— 同時只會有一個視窗開著。
+   * 所有視窗共用一個就夠了 —— 同時只會有一個視窗開著。
    */
   const [submitting, setSubmitting] = useState(false)
 
@@ -169,6 +189,114 @@ function UserManagement({ onNotify }: UserManagementProps) {
     setAddOpen(true)
   }
 
+  /**
+   * 新增視窗按下「儲存」才會跑到這裡。
+   */
+  const handleSaveAdd = async () => {
+    /*
+      送出前先自己擋一次必填。
+
+      TextField 上的 required 只是畫面上那顆星號，它要配 <form> 的送出才會真的擋，
+      這裡沒有用 <form>，所以必須自己檢查。
+
+      而且後端 @Valid 失敗目前會變成 500，前端拿不到「哪個欄位錯了」，
+      所以必填這種低級錯誤在前端先擋掉比較好。
+    */
+    if (!addName.trim() || !addEmail.trim() || !addPassword) {
+      onNotify('名稱、Email、密碼為必填')
+      return
+    }
+
+    /*
+      空字串不能送出去 ——
+
+      phone 後端是 @Pattern，null 它當成沒填、放行，但 "" 會被拿去比對格式然後失敗。
+      birthday 後端是 LocalDate，收到 "" 連轉型都過不了。
+
+      `addPhone.trim() || undefined` 的意思是：有值就用值，是空字串就改成 undefined。
+      而 undefined 的欄位 axios 轉 JSON 時會整個拿掉，後端就收到 null。
+    */
+    const payload: UserCreateRequest = {
+      name: addName.trim(),
+      email: addEmail.trim(),
+      password: addPassword,
+      phone: addPhone.trim() || undefined,
+      birthday: addBirthday || undefined,
+    }
+
+    try {
+      setSubmitting(true)
+      const created = await createUser(payload)
+      onNotify(`用戶「${created.name}」已新增`)
+      setAddOpen(false)
+      // 重抓一次，新的那一列才會出現在表格裡
+      await loadUsers()
+    } catch (err) {
+      onNotify(getApiErrorMessage(err))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  /**
+   * 打開編輯視窗前，先把那一筆的現有資料填進四個欄位。
+   *
+   * 跟 handleOpenAdd 剛好相反 —— 新增是把欄位清空，編輯是把現有的值填進去，
+   * 使用者才看得到「原本是什麼」，改哪一格就動哪一格。
+   *
+   * phone 和 birthday 後面補 `|| ''` 是因為資料庫裡它們可能是 null，
+   * 而 TextField 的 value 收到 null 會從「受控」變成「不受控」，React 會在 Console 警告。
+   * 空字串才是「這個輸入框是空的」的正確寫法。
+   */
+  const handleOpenEdit = (user: User) => {
+    setEditName(user.name)
+    setEditEmail(user.email)
+    setEditPhone(user.phone || '')
+    setEditBirthday(user.birthday || '')
+    setEditTarget(user)
+  }
+
+  /**
+   * 編輯視窗按下「儲存」才會跑到這裡。
+   */
+  const handleSaveEdit = async () => {
+    // editTarget 的型別是 User | null，不先擋掉 null 下面不能寫 editTarget.id
+    if (!editTarget) return
+
+    // 必填的只有名稱和 Email，跟新增一致（編輯不需要密碼）
+    if (!editName.trim() || !editEmail.trim()) {
+      onNotify('名稱、Email 為必填')
+      return
+    }
+
+    /*
+      跟新增一樣，空字串要轉成 undefined 再送出去。
+
+      ⚠️ 這也代表「把原本有的手機清空」做不到 ——
+      清空後送出去是 undefined，後端當成「這次不改」。
+      要能清空的話得後端改設計（例如空字串代表清除），先照舊版不處理。
+    */
+    const payload: AdminUserUpdateRequest = {
+      name: editName.trim(),
+      email: editEmail.trim(),
+      phone: editPhone.trim() || undefined,
+      birthday: editBirthday || undefined,
+    }
+
+    try {
+      setSubmitting(true)
+      const updated = await updateUser(editTarget.id, payload)
+      onNotify(`用戶「${updated.name}」已更新`)
+      setEditTarget(null)
+      // 重抓一次，表格上那一列才會換成新的資料
+      await loadUsers()
+    } catch (err) {
+      onNotify(getApiErrorMessage(err))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   /*
     不顯示自己 —— 管理員不應該在這裡停用或刪掉自己的帳號。
 
@@ -253,6 +381,19 @@ function UserManagement({ onNotify }: UserManagementProps) {
                       靠右對齊要寫在 sx 裡 —— justifyContent 不是 Stack 的 prop。
                     */}
                     <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
+                      {/*
+                        這裡寫 onClick={() => handleOpenEdit(user)}，
+                        不能寫成 onClick={handleOpenEdit(user)} ——
+                        後者是「現在就呼叫它」，畫面一畫出來就會跑，而且八筆會跑八次。
+                        包一層箭頭函式才是「被按的時候才拿這一筆去跑」。
+                      */}
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        onClick={() => handleOpenEdit(user)}
+                      >
+                        編輯
+                      </Button>
                       <Button
                         size="small"
                         variant="outlined"
@@ -419,9 +560,83 @@ function UserManagement({ onNotify }: UserManagementProps) {
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setAddOpen(false)}>取消</Button>
-          {/* ⚠️ 儲存還沒有 onClick，按了不會有反應 —— 下一步（③b）接 createUser API */}
-          <Button variant="contained">儲存</Button>
+          <Button onClick={() => setAddOpen(false)} disabled={submitting}>
+            取消
+          </Button>
+          <Button onClick={handleSaveAdd} variant="contained" disabled={submitting}>
+            {submitting ? '儲存中…' : '儲存'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/*
+        編輯用戶的視窗。
+
+        跟上面新增那個是兩個完全獨立的 Dialog，各看各的 state，不會互相干擾：
+          新增看 addOpen（true / false）
+          編輯看 editTarget（null / 某一筆）
+
+        少了密碼欄 —— 新增是從無到有、密碼一定要給；
+        編輯是「沒帶的欄位後端就不改」，不想改密碼就不要送。
+
+        標題帶上名字，使用者才知道自己正在改誰。
+        editTarget?.name 的 `?.` 是因為視窗關著時 editTarget 是 null，
+        關閉的動畫還在跑的那零點幾秒仍然會渲染一次，沒有 `?.` 會炸。
+      */}
+      <Dialog
+        open={editTarget !== null}
+        onClose={() => setEditTarget(null)}
+        fullWidth
+        maxWidth="sm"
+      >
+        <DialogTitle>編輯用戶「{editTarget?.name}」</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ mt: 1 }}>
+            <TextField
+              label="名稱"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              required
+              fullWidth
+            />
+            <TextField
+              label="Email"
+              type="email"
+              value={editEmail}
+              onChange={(e) => setEditEmail(e.target.value)}
+              required
+              fullWidth
+            />
+            <TextField
+              label="手機"
+              value={editPhone}
+              onChange={(e) => setEditPhone(e.target.value)}
+              placeholder="0912345678"
+              fullWidth
+            />
+            {/* slotProps 的兩個設定跟新增那邊一樣，理由見上面那段註解 */}
+            <TextField
+              label="生日"
+              type="date"
+              value={editBirthday}
+              onChange={(e) => setEditBirthday(e.target.value)}
+              slotProps={{
+                inputLabel: { shrink: true },
+                htmlInput: {
+                  onClick: (e: MouseEvent<HTMLInputElement>) => e.currentTarget.showPicker(),
+                },
+              }}
+              fullWidth
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setEditTarget(null)} disabled={submitting}>
+            取消
+          </Button>
+          <Button onClick={handleSaveEdit} variant="contained" disabled={submitting}>
+            {submitting ? '儲存中…' : '儲存'}
+          </Button>
         </DialogActions>
       </Dialog>
     </Box>
