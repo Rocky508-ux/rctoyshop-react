@@ -24,7 +24,12 @@ import Typography from '@mui/material/Typography'
 import { createProduct, deleteProduct, updateProduct } from '../../api/adminProductApi'
 import { getProducts } from '../../api/productApi'
 import { getApiErrorMessage } from '../../api/apiError'
-import type { Product, ProductCreateRequest, ProductUpdateRequest } from '../../types/product'
+import type {
+  Product,
+  ProductCreateRequest,
+  ProductImageRequest,
+  ProductUpdateRequest,
+} from '../../types/product'
 
 interface ProductManagementProps {
   /** 呼叫它會讓右上角跳一則通知。實作在 App.tsx */
@@ -158,6 +163,20 @@ function ProductManagement({ onNotify }: ProductManagementProps) {
   const [formDescription, setFormDescription] = useState('')
 
   /*
+    第 12 個欄位：這個商品的圖片集。
+
+    型別是 ProductImageRequest[]（只有 imagePath 和 isMain）而不是 ProductImage[]，
+    因為它最後是要送給後端的，而送出去的那份不帶 id ——
+    後端收到 images 是把舊的整批刪掉再重寫，id 由它自己決定。
+    所以從 product.images 填進來的時候要順手把 id 丟掉。
+
+    ⚠️ 這是「視窗裡的暫存」，跟上面 11 個欄位一樣。
+    在這裡加圖、刪圖、換主圖都只是改這個陣列，按取消就整個丟掉，
+    真正寫進資料庫是按儲存的時候 —— 但那是第④d 塊，現在還沒做。
+  */
+  const [formImages, setFormImages] = useState<ProductImageRequest[]>([])
+
+  /*
     抓列表拉成獨立的函式，因為之後②刪除、③儲存成功後都要再抓一次。
 
     它被寫進下面 useEffect 的依賴陣列，所以要用 useCallback 包起來 ——
@@ -225,6 +244,8 @@ function ProductManagement({ onNotify }: ProductManagementProps) {
     setFormDimensions('')
     setFormMaterial('')
     setFormDescription('')
+    // 新的商品當然還沒有圖片，清成空陣列
+    setFormImages([])
     setEditTarget(null)
     setFormOpen(true)
   }
@@ -250,8 +271,70 @@ function ProductManagement({ onNotify }: ProductManagementProps) {
     setFormDimensions(product.dimensions || '')
     setFormMaterial(product.material || '')
     setFormDescription(product.description || '')
+    /*
+      把現有圖片填進暫存陣列。
+
+      這裡的 .map() 不是為了畫畫面，是為了「換一種型別」——
+      product.images 的每一筆是 ProductImage（有 id），
+      我們要的是 ProductImageRequest（只有 imagePath 和 isMain），
+      所以挑出這兩個欄位重新組一個物件，id 就被丟掉了。
+
+      不能直接寫 setFormImages(product.images)，那樣存進去的物件身上還帶著 id。
+
+      ?? [] 是因為資料庫裡可能根本沒有 images（後端回 null），
+      而 null 不能 .map()，下面畫縮圖時會整個爆掉。
+    */
+    setFormImages(
+      product.images?.map((image) => ({
+        imagePath: image.imagePath,
+        isMain: image.isMain,
+      })) ?? [],
+    )
     setEditTarget(product)
     setFormOpen(true)
+  }
+
+  /**
+   * 把某一張設成主圖。對照舊版 ProductManagement.vue:339-344。
+   *
+   * 舊版分兩步做：先 forEach 把所有 isMain 設成 false，再把點到的那張設成 true。
+   * 這裡用一次 map 就解決 —— 每一張的 isMain 都重算一次：
+   * 「你的路徑是不是我剛點的那個」，是就 true，不是就 false。
+   * 比較的結果本身就是 true / false，所以不用寫三元運算子。
+   *
+   * { ...image, isMain: ... } 是你學過的「複製所有欄位再覆蓋其中一個」，
+   * imagePath 原封不動帶過來，只有 isMain 被換掉。
+   *
+   * ⚠️ 只改 formImages 這個暫存陣列，沒有打任何 API。
+   */
+  const handleSetMainImage = (imagePath: string) => {
+    setFormImages((prev) =>
+      prev.map((image) => ({ ...image, isMain: image.imagePath === imagePath })),
+    )
+  }
+
+  /**
+   * 從清單移掉某一張。對照舊版 ProductManagement.vue:329-337。
+   *
+   * 舊版用 splice 直接在原陣列上挖掉一格，這裡用 filter 產生一個新陣列 ——
+   * React 的 state 不能直接改，要給它一個新的它才知道畫面要重畫。
+   *
+   * 後面那段是舊版也有的補救：如果刪掉的剛好是主圖，
+   * 這個商品就會變成「有圖但沒有主圖」，表格的縮圖只能退而求其次拿第一張。
+   * 所以補一張上來，規則跟舊版一樣 —— 剩下的第一張接手。
+   */
+  const handleRemoveImage = (imagePath: string) => {
+    setFormImages((prev) => {
+      const next = prev.filter((image) => image.imagePath !== imagePath)
+
+      // .some() 回傳 true / false：「還有沒有任何一張是主圖」
+      if (next.length > 0 && !next.some((image) => image.isMain)) {
+        // next 是 filter 生出來的新陣列，不是 prev 本人，所以這裡改它是安全的
+        next[0] = { ...next[0], isMain: true }
+      }
+
+      return next
+    })
   }
 
   /**
@@ -603,7 +686,100 @@ function ProductManagement({ onNotify }: ProductManagementProps) {
             </Stack>
           </Stack>
 
-          {/* ⚠️ 商品圖片集是第④塊，還沒做 */}
+          {/*
+            商品圖片集。對照舊版 ProductManagement.vue:114-131。
+
+            ⚠️ 目前只有「顯示」（第④a 塊）——
+            設為主圖、刪除、上傳是 ④b / ④c，儲存時真的送出去是 ④d。
+          */}
+          <Typography variant="subtitle2" sx={{ mt: 4, mb: 1, fontWeight: 700 }}>
+            🖼️ 商品圖片集
+          </Typography>
+
+          {formImages.length === 0 ? (
+            /*
+              空狀態。新增商品時一定會看到這個，編輯沒有圖的舊商品也會。
+              跟表格的空狀態同一個用意：畫面不要留一塊莫名其妙的空白。
+            */
+            <Alert severity="info" variant="outlined">
+              這個商品目前沒有圖片
+            </Alert>
+          ) : (
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1.5 }}>
+              {formImages.map((image) => (
+                /*
+                  key 用 imagePath 不用 index ——
+                  同一個商品不會有兩張路徑一模一樣的圖，所以它夠唯一；
+                  而且 ④b 要做刪除和換主圖，清單會變動，
+                  這種時候用 index 當 key 會讓 React 對錯人（你學過的那條）。
+                */
+                <Box key={image.imagePath} sx={{ width: 110 }}>
+                  <Box
+                    sx={{
+                      position: 'relative',
+                      width: 110,
+                      height: 110,
+                      borderRadius: 1,
+                      overflow: 'hidden',
+                      /*
+                        主圖的外框。這就是舊版 :118 那個 :class="{ 'is-main': img.isMain }" ——
+                        Vue 是切換 CSS class，這裡直接把條件寫在樣式值裡面。
+                      */
+                      border: image.isMain ? '3px solid' : '1px solid',
+                      borderColor: image.isMain ? 'primary.main' : 'grey.300',
+                    }}
+                  >
+                    <Box
+                      component="img"
+                      src={image.imagePath}
+                      alt="商品圖片"
+                      sx={{
+                        width: '100%',
+                        height: '100%',
+                        objectFit: 'contain',
+                        bgcolor: 'grey.50',
+                      }}
+                    />
+                    {/* 主圖才掛這個標籤。&& 的意思是「左邊成立才畫右邊」，不成立就什麼都不畫 */}
+                    {image.isMain && (
+                      <Chip
+                        label="主圖"
+                        color="primary"
+                        size="small"
+                        sx={{ position: 'absolute', left: 4, bottom: 4 }}
+                      />
+                    )}
+                  </Box>
+
+                  {/*
+                    縮圖底下的兩顆小按鈕。
+
+                    「設為主圖」只有非主圖才畫 —— 已經是主圖了還給你按沒有意義，
+                    這點照舊版 :121 的 v-if="!img.isMain"。
+                  */}
+                  <Stack direction="row" sx={{ mt: 0.5, justifyContent: 'center' }}>
+                    {!image.isMain && (
+                      <Button
+                        size="small"
+                        sx={{ minWidth: 0, px: 0.5, fontSize: 11 }}
+                        onClick={() => handleSetMainImage(image.imagePath)}
+                      >
+                        設為主圖
+                      </Button>
+                    )}
+                    <Button
+                      size="small"
+                      color="error"
+                      sx={{ minWidth: 0, px: 0.5, fontSize: 11 }}
+                      onClick={() => handleRemoveImage(image.imagePath)}
+                    >
+                      刪除
+                    </Button>
+                  </Stack>
+                </Box>
+              ))}
+            </Box>
+          )}
 
           <Typography variant="subtitle2" sx={{ mt: 4, mb: 1, fontWeight: 700 }}>
             📏 規格詳情 (選填)
