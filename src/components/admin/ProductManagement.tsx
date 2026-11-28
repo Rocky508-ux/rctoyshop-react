@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import type { ChangeEvent } from 'react'
 import Alert from '@mui/material/Alert'
 import Autocomplete from '@mui/material/Autocomplete'
 import Box from '@mui/material/Box'
@@ -21,7 +22,12 @@ import TableHead from '@mui/material/TableHead'
 import TableRow from '@mui/material/TableRow'
 import TextField from '@mui/material/TextField'
 import Typography from '@mui/material/Typography'
-import { createProduct, deleteProduct, updateProduct } from '../../api/adminProductApi'
+import {
+  createProduct,
+  deleteProduct,
+  updateProduct,
+  uploadProductImage,
+} from '../../api/adminProductApi'
 import { getProducts } from '../../api/productApi'
 import { getApiErrorMessage } from '../../api/apiError'
 import type {
@@ -176,6 +182,12 @@ function ProductManagement({ onNotify }: ProductManagementProps) {
   */
   const [formImages, setFormImages] = useState<ProductImageRequest[]>([])
 
+  /**
+   * 圖片正在上傳中。跟 submitting 分開是因為兩件事可以各自進行 ——
+   * 上傳的時候只要把上傳按鈕變灰，儲存按鈕沒必要跟著鎖。
+   */
+  const [uploading, setUploading] = useState(false)
+
   /*
     抓列表拉成獨立的函式，因為之後②刪除、③儲存成功後都要再抓一次。
 
@@ -295,6 +307,57 @@ function ProductManagement({ onNotify }: ProductManagementProps) {
   }
 
   /**
+   * 選了檔案之後跑這裡。對照舊版 ProductManagement.vue:293-327。
+   *
+   * 這是整個商品管理唯一一支「送檔案」而不是送 JSON 的 API。
+   * 包 FormData 的細節在 adminProductApi.ts:46，這裡只負責拿到檔案和處理結果。
+   *
+   * event.target 就是那個 <input type="file">，它的 .files 是一個清單
+   * （因為 input 可以設定多選），我們只收一張，所以取 [0]。
+   * 使用者按了「選擇檔案」又按取消的話 files 會是空的，所以要擋一下。
+   *
+   * ⚠️ 這支會真的把檔案寫到伺服器硬碟上，是 ④a~④c 裡唯一有副作用的動作。
+   * 但商品本身還沒變 —— 回傳的路徑只是先放進 formImages 排隊，
+   * 要按儲存才會跟著 ④d 那行 images: formImages 一起寫進資料庫。
+   * 舊版 :322 那句「圖片已加入列表！記得按儲存喔」講的就是這件事。
+   */
+  const handleFileUpload = async (event: ChangeEvent<HTMLInputElement>) => {
+    /*
+      先把 input 本人接住。
+      下面 await 完之後才要用到它，而那時候再去讀 event.target 不一定還可靠，
+      先存成變數最保險。
+    */
+    const input = event.target
+    const file = input.files?.[0]
+    if (!file) return
+
+    try {
+      setUploading(true)
+      // 回傳的是後端存好之後給的路徑，像 "/image/9f3c....jpg"
+      const imagePath = await uploadProductImage(file)
+
+      setFormImages((prev) => [
+        ...prev,
+        // 第一張自動當主圖，之後的都是附圖。規則照舊版 :311
+        { imagePath, isMain: prev.length === 0 },
+      ])
+      onNotify('圖片已加入列表！記得按儲存喔')
+    } catch (err) {
+      onNotify(getApiErrorMessage(err))
+    } finally {
+      setUploading(false)
+      /*
+        把 input 清空。
+
+        不清的話，同一個檔案選第二次不會觸發 onChange ——
+        瀏覽器認為「值沒有變」就不通知你，於是看起來像當掉。
+        這是 <input type="file"> 特有的坑，一般輸入框沒這問題。
+      */
+      input.value = ''
+    }
+  }
+
+  /**
    * 把某一張設成主圖。對照舊版 ProductManagement.vue:339-344。
    *
    * 舊版分兩步做：先 forEach 把所有 isMain 設成 false，再把點到的那張設成 true。
@@ -371,9 +434,17 @@ function ProductManagement({ onNotify }: ProductManagementProps) {
       空字串轉成 undefined，axios 轉 JSON 時會把這些欄位整個拿掉，後端收到 null
       就當成「這次不改」。tag 是例外 —— 空字串就是「無標籤」這個有效選項。
 
-      ⚠️ images 這次完全不送（第④塊才做）。
-      對編輯來說這樣剛好：沒送就是不改，原本的圖片會原封不動留著。
-      對新增來說就是建出一筆沒有圖片的商品，表格會顯示「無圖」。
+      ⚠️ images 的規則跟上面這些欄位完全不同，要特別小心。
+
+      其他欄位是「沒送就是不改」，但 images 一旦送出去，
+      後端就會把這個商品原本的圖片全部刪掉、再照你送的這份重寫一次。
+      所以送什麼就是什麼 —— 送一個空陣列，等於把圖片清光。
+
+      這正是 ④a~④c 在視窗裡刪圖、換主圖之後，必須靠這一行才會真的生效的原因；
+      也是在做完這一行之前，不管在視窗裡怎麼亂按都動不到資料庫的原因。
+
+      formImages 本來就是從 product.images 填進來的，
+      沒去動它的話送出去的還是原本那份，結果不變。
     */
     const payload: ProductCreateRequest | ProductUpdateRequest = {
       name: formName.trim(),
@@ -387,6 +458,7 @@ function ProductManagement({ onNotify }: ProductManagementProps) {
       dimensions: formDimensions.trim() || undefined,
       material: formMaterial.trim() || undefined,
       description: formDescription.trim() || undefined,
+      images: formImages,
     }
 
     try {
@@ -780,6 +852,44 @@ function ProductManagement({ onNotify }: ProductManagementProps) {
               ))}
             </Box>
           )}
+
+          {/*
+            上傳區。對照舊版 ProductManagement.vue:129-131 的 <input type="file">。
+
+            這裡用的是 MUI 的標準做法：按鈕本身寫成 component="label"，
+            把真正的 <input type="file"> 藏在它裡面（hidden）。
+            原生的檔案選擇框長相醜又改不動，所以大家都是「點 label 等於點 input」
+            這樣借用按鈕的外觀。hidden 只是不畫出來，功能完全正常。
+          */}
+          <Button
+            component="label"
+            variant="outlined"
+            size="small"
+            disabled={uploading}
+            sx={{ mt: 1.5 }}
+          >
+            {uploading ? '上傳中…' : '選擇圖片上傳'}
+            <input type="file" accept="image/*" hidden onChange={handleFileUpload} />
+          </Button>
+
+          {/*
+            ⚠️ 暫時的教學對照，看完就刪 ⚠️
+
+            跟上面那顆按鈕是「完全同一個東西」，差別只有兩點：
+              1. 上面那個 <input> 有 hidden，這個沒有 → 所以你看得到它原本長怎樣
+              2. 上面那個被 <Button component="label"> 包住借了外觀，這個沒人包
+
+            兩個都接同一支 handleFileUpload，功能一模一樣，用哪個上傳結果都相同。
+            這就是為什麼大家寧可把它藏起來借按鈕的皮 —— 原生長相醜、各家瀏覽器還不一樣。
+
+            要刪的話只要刪掉這整段 Box（從這個註解到下面的 </Box>）。
+          */}
+          <Box sx={{ mt: 2, p: 1.5, border: '1px dashed', borderColor: 'warning.main' }}>
+            <Typography variant="caption" sx={{ display: 'block', mb: 1 }}>
+              ⚠️ 教學對照：下面是同一個 input，沒有 hidden、也沒有被按鈕包住的原生長相
+            </Typography>
+            <input type="file" accept="image/*" onChange={handleFileUpload} />
+          </Box>
 
           <Typography variant="subtitle2" sx={{ mt: 4, mb: 1, fontWeight: 700 }}>
             📏 規格詳情 (選填)
