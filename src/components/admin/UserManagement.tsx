@@ -21,6 +21,8 @@ import TextField from '@mui/material/TextField'
 import Typography from '@mui/material/Typography'
 import { createUser, deleteUser, getAllUsers, updateUser } from '../../api/adminUserApi'
 import { getApiErrorMessage } from '../../api/apiError'
+import { getUserOrders } from '../../api/orderApi'
+import type { Order } from '../../types/order'
 import type { AdminUserUpdateRequest, User, UserCreateRequest } from '../../types/user'
 
 interface UserManagementProps {
@@ -93,6 +95,29 @@ function UserManagement({ onNotify }: UserManagementProps) {
   const [editEmail, setEditEmail] = useState('')
   const [editPhone, setEditPhone] = useState('')
   const [editBirthday, setEditBirthday] = useState('')
+
+  /*
+    「購買紀錄」的視窗。第四個 *Target，跟上面三個完全同一套：
+
+      null    = 視窗關著
+      某個 user = 視窗開著，而且正在看這一筆的紀錄
+
+    存 User 物件而不是 true / false 的理由跟 statusTarget 一樣 ——
+    標題要寫出名字，而且待會要拿他的 id 去打 API。
+  */
+  const [historyTarget, setHistoryTarget] = useState<User | null>(null)
+
+  /*
+    這一筆使用者的訂單，還有抓訂單時自己的 loading / error。
+
+    ⚠️ 為什麼不共用最上面那組 loading / fetchError？
+    因為那兩個是「整頁」的 —— 看 :323 和 :331，loading 為 true 時整個元件
+    直接 return 一個轉圈圈，表格連畫都不會畫。視窗是長在表格裡面的，
+    整頁被換掉的話視窗也跟著消失了。所以視窗要有自己的一組。
+  */
+  const [orders, setOrders] = useState<Order[]>([])
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyError, setHistoryError] = useState<string | null>(null)
 
   /**
    * 確認鈕按下去之後、API 還沒回來的那段時間，用來把兩顆按鈕變灰。
@@ -297,6 +322,35 @@ function UserManagement({ onNotify }: UserManagementProps) {
     }
   }
 
+  /**
+   * 按下「紀錄」才會跑到這裡。
+   *
+   * 這裡沒有用 useEffect —— 因為有「按鈕被按」這個事件可以掛。
+   * 最上面那個 useEffect（:135）是另一回事：元件一出現就要抓用戶列表，
+   * 沒有任何事件可以掛，只能靠 effect。
+   *
+   * 三個動作的順序是有意義的：
+   *   1. setHistoryTarget 先開視窗，不然要等 API 回來畫面才有反應，像當掉
+   *   2. setOrders([]) 清掉上一位的訂單，不清的話新視窗會先閃一下別人的資料
+   *   3. 才去打 API
+   */
+  const handleOpenHistory = async (user: User) => {
+    setHistoryTarget(user)
+    setOrders([])
+    setHistoryError(null)
+
+    try {
+      setHistoryLoading(true)
+      // 後端查無資料回的是 200 + []，不是 404，所以不用像舊版那樣特地 catch 404
+      const data = await getUserOrders(user.id)
+      setOrders(data)
+    } catch (err) {
+      setHistoryError(getApiErrorMessage(err))
+    } finally {
+      setHistoryLoading(false)
+    }
+  }
+
   /*
     不顯示自己 —— 管理員不應該在這裡停用或刪掉自己的帳號。
 
@@ -387,6 +441,14 @@ function UserManagement({ onNotify }: UserManagementProps) {
                         後者是「現在就呼叫它」，畫面一畫出來就會跑，而且八筆會跑八次。
                         包一層箭頭函式才是「被按的時候才拿這一筆去跑」。
                       */}
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        color="info"
+                        onClick={() => handleOpenHistory(user)}
+                      >
+                        紀錄
+                      </Button>
                       <Button
                         size="small"
                         variant="outlined"
@@ -637,6 +699,76 @@ function UserManagement({ onNotify }: UserManagementProps) {
           <Button onClick={handleSaveEdit} variant="contained" disabled={submitting}>
             {submitting ? '儲存中…' : '儲存'}
           </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/*
+        購買紀錄的視窗。四欄照舊版 UserManagement.vue:72-76：訂單ID / 日期 / 總金額 / 狀態。
+
+        maxWidth="md" + fullWidth：訂單表格比上面那幾個視窗寬，
+        預設的 sm 會太擠。
+      */}
+      <Dialog
+        open={historyTarget !== null}
+        onClose={() => setHistoryTarget(null)}
+        maxWidth="md"
+        fullWidth
+      >
+        <DialogTitle>{historyTarget?.name} 的購買紀錄</DialogTitle>
+        <DialogContent>
+          {/*
+            三種狀態依序擋掉，跟整頁的 loading / fetchError / 表格同一個順序：
+            還在抓 → 轉圈圈；抓壞了 → 紅字；都沒有才輪到資料。
+
+            舊版 Vue 只有「有沒有訂單」兩種，抓壞了會默默顯示「沒有購買紀錄」，
+            分不出是真的沒買過還是後端掛了。
+          */}
+          {historyLoading ? (
+            <Box sx={{ display: 'flex', justifyContent: 'center', my: 4 }}>
+              <CircularProgress />
+            </Box>
+          ) : historyError ? (
+            <Alert severity="error">{historyError}</Alert>
+          ) : orders.length === 0 ? (
+            <DialogContentText>該用戶沒有購買紀錄。</DialogContentText>
+          ) : (
+            <TableContainer component={Paper} variant="outlined">
+              <Table size="small">
+                <TableHead>
+                  <TableRow sx={{ bgcolor: 'grey.100' }}>
+                    <TableCell>訂單ID</TableCell>
+                    <TableCell>日期</TableCell>
+                    <TableCell align="right">總金額</TableCell>
+                    <TableCell>狀態</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {orders.map((order) => (
+                    <TableRow key={order.id}>
+                      <TableCell>{order.id}</TableCell>
+                      <TableCell>{formatDate(order.orderDate)}</TableCell>
+                      {/*
+                        toLocaleString() 讓 12800 顯示成 12,800，跟舊版一致。
+                      */}
+                      <TableCell align="right">
+                        NT$ {order.totalAmount.toLocaleString()}
+                      </TableCell>
+                      {/*
+                        狀態沒有做顏色對應 —— 種子資料是中文（已完成／已出貨／處理中／已取消），
+                        新下的單是 PENDING，兩套混在一起。等 OrderManagement 決定怎麼統一再說。
+                      */}
+                      <TableCell>
+                        <Chip label={order.status} size="small" />
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setHistoryTarget(null)}>關閉</Button>
         </DialogActions>
       </Dialog>
     </Box>
