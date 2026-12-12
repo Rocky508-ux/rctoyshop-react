@@ -2,6 +2,7 @@ import { useState } from 'react'
 import Box from '@mui/material/Box'
 import Tab from '@mui/material/Tab'
 import Tabs from '@mui/material/Tabs'
+import OrderManagement from './OrderManagement'
 import ProductManagement from './ProductManagement'
 import UserManagement from './UserManagement'
 
@@ -30,14 +31,24 @@ function AdminTabsTemp({ onNotify }: AdminTabsTempProps) {
         <Tabs value={tab} onChange={(_event, newValue: number) => setTab(newValue)}>
           <Tab label="用戶管理" />
           <Tab label="商品管理" />
+          <Tab label="訂單管理" />
         </Tabs>
       </Box>
 
       {/*
         被蓋住的那一頁直接不畫（而不是用 CSS 藏起來），
         切回來時會重新掛載、重新抓一次資料，資料才不會是舊的。
+
+        從三元運算子改成三行 `&&`，因為多了第三個分頁 ——
+        `A ? X : B ? Y : Z` 這種疊起來的三元很難讀。
+
+        `條件 && <元件 />` 的意思是「條件成立才畫這個」：
+        JS 的 && 在左邊是 false 時直接回 false 不看右邊，
+        而 React 遇到 false 就什麼都不畫。
       */}
-      {tab === 0 ? <UserManagement onNotify={onNotify} /> : <ProductManagement onNotify={onNotify} />}
+      {tab === 0 && <UserManagement onNotify={onNotify} />}
+      {tab === 1 && <ProductManagement onNotify={onNotify} />}
+      {tab === 2 && <OrderManagement onNotify={onNotify} />}
     </Box>
   )
 }

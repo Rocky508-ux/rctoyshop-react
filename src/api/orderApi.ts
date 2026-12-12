@@ -13,3 +13,15 @@ export const getUserOrders = async (userId: number): Promise<Order[]> => {
   const res = await apiClient.get<Order[]>(`/orders/user/${userId}`)
   return res.data
 }
+
+/**
+ * GET /api/admin/orders — 後台取得所有訂單。
+ *
+ * 跟上面那支走不同的 Controller（AdminOrderController），
+ * 分法跟 userApi / adminUserApi 一樣：/api/orders 是使用者看自己的，
+ * /api/admin/orders 是管理員看全部的。
+ */
+export const getAllOrders = async (): Promise<Order[]> => {
+  const res = await apiClient.get<Order[]>('/admin/orders')
+  return res.data
+}
