@@ -6,7 +6,6 @@ import RequireAuth from './components/RequireAuth'
 import Header from './components/Header'
 import Footer from './components/Footer'
 import ToastNotification, { type Notification } from './components/ToastNotification'
-import Placeholder from './views/Placeholder'
 import ProductList from './views/ProductList'
 import Login from './views/Login'
 import type { Product } from './types/product'
@@ -19,6 +18,7 @@ import Register from './views/Register'
 import ShoppingCart from './views/ShoppingCart'
 import Contact from './views/Contact'
 import MemberCenter from './views/MemberCenter'
+import Orders from './views/Orders'
 import AdminTabsTemp from './components/admin/AdminTabsTemp'
 import AlertDemo from './views/AlertDemo' // ⚠️ 暫時的教學頁，看完就刪
 
@@ -166,7 +166,7 @@ function App() {
           path="/orders"
           element={
             <RequireAuth>
-              <Placeholder name="Orders" />
+              <Orders />
             </RequireAuth>
           }
         />
