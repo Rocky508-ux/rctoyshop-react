@@ -9,6 +9,7 @@ import DialogActions from '@mui/material/DialogActions'
 import DialogContent from '@mui/material/DialogContent'
 import DialogContentText from '@mui/material/DialogContentText'
 import DialogTitle from '@mui/material/DialogTitle'
+import MenuItem from '@mui/material/MenuItem'
 import Paper from '@mui/material/Paper'
 import Table from '@mui/material/Table'
 import TableBody from '@mui/material/TableBody'
@@ -16,10 +17,11 @@ import TableCell from '@mui/material/TableCell'
 import TableContainer from '@mui/material/TableContainer'
 import TableHead from '@mui/material/TableHead'
 import TableRow from '@mui/material/TableRow'
+import TextField from '@mui/material/TextField'
 import Typography from '@mui/material/Typography'
 import { getAllUsers } from '../../api/adminUserApi'
 import { getApiErrorMessage } from '../../api/apiError'
-import { getAllOrders } from '../../api/orderApi'
+import { getAllOrders, getOrderStatuses, updateOrderStatus } from '../../api/orderApi'
 import type { Order } from '../../types/order'
 import type { User } from '../../types/user'
 
@@ -44,8 +46,7 @@ const formatDateTime = (value: string | null): string =>
  * 跟 UserManagement 一樣放在 components/admin/ 而不是 views/ ——
  * 它沒有自己的路由，是 AdminTabsTemp 的第三個分頁。
  *
- * ⚠️ 目前做到第②塊（列表 + 查看詳情）。
- * 狀態欄還不能改，那是第③塊。
+ * 三塊都做完了：①列表 ②查看詳情 ③狀態下拉。
  */
 function OrderManagement({ onNotify }: OrderManagementProps) {
   const [orders, setOrders] = useState<Order[]>([])
@@ -76,6 +77,15 @@ function OrderManagement({ onNotify }: OrderManagementProps) {
   const [detailTarget, setDetailTarget] = useState<Order | null>(null)
 
   /*
+    下拉選單的選項，去 GET /api/orders/statuses 抓。
+
+    不寫死在前端是刻意的 —— 舊版 OrderManagement.vue:26-29 把四個中文寫死，
+    漏了「已完成」，結果後台永遠改不成那個狀態，但一半的訂單是那個值。
+    清單只能有一份，那一份在後端的 OrderStatus。
+  */
+  const [statuses, setStatuses] = useState<string[]>([])
+
+  /*
     這裡用 useEffect 是對的 —— 沒有任何「使用者按了什麼」的事件，
     是「這個分頁被打開」就要抓資料。
     （對照 UserManagement 的 handleOpenHistory：那個有按鈕可以掛，就不用 effect。）
@@ -93,11 +103,19 @@ function OrderManagement({ onNotify }: OrderManagementProps) {
 
         中括號是在拆回傳值：Promise.all 回的是一個照順序排的陣列，
         第一格是 getAllOrders 的結果，第二格是 getAllUsers 的。
+
+        ③ 之後變成三支一起抓，狀態清單也是一樣的道理（它誰都不依賴）。
+        改成三支要記得左邊也補第三格，位置對位置。
       */
-      const [orderList, userList] = await Promise.all([getAllOrders(), getAllUsers()])
+      const [orderList, userList, statusList] = await Promise.all([
+        getAllOrders(),
+        getAllUsers(),
+        getOrderStatuses(),
+      ])
 
       setOrders(orderList)
       setUserNames(new Map(userList.map((user: User) => [user.id, user.name])))
+      setStatuses(statusList)
     } catch (err) {
       setFetchError(getApiErrorMessage(err))
       onNotify('無法獲取訂單列表，請稍後再試')
@@ -118,6 +136,44 @@ function OrderManagement({ onNotify }: OrderManagementProps) {
    */
   const getUserName = (userId: number): string =>
     userNames.get(userId) ?? `User ID: ${userId}`
+
+  /**
+   * 改訂單狀態。照舊版 OrderManagement.vue:130-140 的「樂觀更新」：
+   * 畫面先改好，再去打 API，失敗才還原。
+   *
+   * 不是「等 API 回來才改畫面」—— 那樣按下去會卡一下才動，感覺很鈍。
+   */
+  const handleStatusChange = async (order: Order, newStatus: string) => {
+    // 失敗時要還原回去，所以先把舊的值記下來
+    const previousStatus = order.status
+
+    /*
+      setOrders 這裡傳的是一個「函式」不是新陣列。
+
+      prev 是 React 給你的「目前最新的 orders」。
+      直接寫 setOrders(orders.map(...)) 也多半會動，但 orders 是這次渲染當下
+      抓到的那一份，萬一同時有別的更新進來就會蓋掉對方。傳函式才保證拿到最新的。
+
+      map 回的是一張新陣列、裡面那一筆也是用 { ...o, status } 複製出來的新物件 ——
+      React 靠「是不是同一個物件」判斷要不要重畫，直接改 o.status 它看不出來。
+      （舊版 Vue 可以直接改，那是 Vue 的機制不一樣，不是誰比較好。）
+    */
+    setOrders((prev) =>
+      prev.map((o) => (o.id === order.id ? { ...o, status: newStatus } : o)),
+    )
+
+    try {
+      await updateOrderStatus(order.id, newStatus)
+      onNotify(`訂單 #${order.id} 狀態更新成功！`)
+    } catch (err) {
+      // 還原那一列。舊版是整個 fetchOrders() 重抓，這裡只還原改壞的那筆，
+      // 結果一樣但不用再打一次 API，畫面也不會整個閃一下。
+      setOrders((prev) =>
+        prev.map((o) => (o.id === order.id ? { ...o, status: previousStatus } : o)),
+      )
+      onNotify(getApiErrorMessage(err))
+    }
+  }
 
   if (loading) {
     return (
@@ -167,13 +223,31 @@ function OrderManagement({ onNotify }: OrderManagementProps) {
                   </TableCell>
                   <TableCell>
                     {/*
-                      ⚠️ 第①塊先用唯讀的 Chip。
-                      第③塊才換成下拉選單，選項去 GET /api/orders/statuses 抓。
+                      選項來自後端，沒有寫死。
 
-                      沒有做顏色對應是刻意的 —— 狀態清單現在由後端的 OrderStatus
-                      決定，寫一份「哪個狀態配哪個顏色」在前端又會變成第二份清單。
+                      沒有做顏色對應是刻意的 —— 狀態清單由後端的 OrderStatus 決定，
+                      寫一份「哪個狀態配哪個顏色」在前端又會變成第二份清單。
+
+                      TextField select + MenuItem 是這個專案既有的下拉寫法
+                      （ProductManagement 的商品類型／標籤也是這組）。
+
+                      ⚠️ 萬一某筆訂單的 status 不在清單裡（例如資料庫被手動改過），
+                      MUI 會顯示空白。目前不會發生：五個狀態涵蓋全部種子資料，
+                      新訂單也是從 OrderStatus.PROCESSING 開始。
                     */}
-                    <Chip label={order.status} size="small" />
+                    <TextField
+                      select
+                      size="small"
+                      value={order.status}
+                      onChange={(event) => handleStatusChange(order, event.target.value)}
+                      sx={{ minWidth: 120 }}
+                    >
+                      {statuses.map((status) => (
+                        <MenuItem key={status} value={status}>
+                          {status}
+                        </MenuItem>
+                      ))}
+                    </TextField>
                   </TableCell>
                   <TableCell align="center">
                     {/*

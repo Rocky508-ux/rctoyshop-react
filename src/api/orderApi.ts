@@ -25,3 +25,34 @@ export const getAllOrders = async (): Promise<Order[]> => {
   const res = await apiClient.get<Order[]>('/admin/orders')
   return res.data
 }
+
+/**
+ * GET /api/orders/statuses — 所有合法的訂單狀態。
+ *
+ * 回的是中文字串陣列（處理中／已出貨／已送達／已完成／已取消），
+ * 唯一來源是後端的 model/OrderStatus.java。
+ *
+ * 前端不自己寫死一份 —— 寫死就變成第二份清單，跟後端遲早會不一致。
+ * 舊版 OrderManagement.vue:26-29 就是寫死的，而且少了「已完成」，
+ * 結果後台改不到那一半已完成的訂單。
+ *
+ * 放在 /orders 不是 /admin/orders：它只是一份常數清單，
+ * 之後使用者自己的訂單頁要拿它做篩選也用得到。
+ */
+export const getOrderStatuses = async (): Promise<string[]> => {
+  const res = await apiClient.get<string[]>('/orders/statuses')
+  return res.data
+}
+
+/**
+ * PUT /api/admin/orders/{id} — 後台改訂單狀態。
+ *
+ * 後端收 OrderStatusUpdateRequest（只有一個 status 欄位），
+ * 回整張更新後的 OrderResponse。
+ *
+ * 送不在清單裡的值會被 OrderService 擋下，回 400 +「必須是下列其中之一：…」。
+ */
+export const updateOrderStatus = async (id: string, status: string): Promise<Order> => {
+  const res = await apiClient.put<Order>(`/admin/orders/${id}`, { status })
+  return res.data
+}
