@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
 import Alert from '@mui/material/Alert'
 import Box from '@mui/material/Box'
+import Button from '@mui/material/Button'
 import Chip from '@mui/material/Chip'
 import CircularProgress from '@mui/material/CircularProgress'
+import Dialog from '@mui/material/Dialog'
+import DialogActions from '@mui/material/DialogActions'
+import DialogContent from '@mui/material/DialogContent'
+import DialogContentText from '@mui/material/DialogContentText'
+import DialogTitle from '@mui/material/DialogTitle'
 import Paper from '@mui/material/Paper'
 import Table from '@mui/material/Table'
 import TableBody from '@mui/material/TableBody'
@@ -38,8 +44,8 @@ const formatDateTime = (value: string | null): string =>
  * 跟 UserManagement 一樣放在 components/admin/ 而不是 views/ ——
  * 它沒有自己的路由，是 AdminTabsTemp 的第三個分頁。
  *
- * ⚠️ 目前是第①塊（唯讀的列表）。
- * 狀態欄還不能改、也還沒有「查看詳情」，那是第②③塊。
+ * ⚠️ 目前做到第②塊（列表 + 查看詳情）。
+ * 狀態欄還不能改，那是第③塊。
  */
 function OrderManagement({ onNotify }: OrderManagementProps) {
   const [orders, setOrders] = useState<Order[]>([])
@@ -55,6 +61,19 @@ function OrderManagement({ onNotify }: OrderManagementProps) {
     = 每次重新渲染都要比對 160 次。Map.get() 直接拿，不用找。
   */
   const [userNames, setUserNames] = useState<Map<number, string>>(new Map())
+
+  /*
+    正在看詳情的那張訂單。null = 視窗關著。
+
+    跟 UserManagement 的 statusTarget / deleteTarget / historyTarget 同一套寫法 ——
+    不另外開一個 showDialog 的布林值，因為那會變成兩個 state 要同步
+    （開著但沒有訂單、關了但訂單還留著，都是不該存在的狀態）。
+    舊版 Vue 就是兩個：showDetailModal + selectedOrder。
+
+    ⚠️ 這裡存的是「那一刻的那張訂單」，不是 id。所以 loadData 重抓之後，
+    開著的視窗裡還是舊資料。目前沒差（詳情是唯讀的），第③塊改狀態時要留意。
+  */
+  const [detailTarget, setDetailTarget] = useState<Order | null>(null)
 
   /*
     這裡用 useEffect 是對的 —— 沒有任何「使用者按了什麼」的事件，
@@ -127,12 +146,13 @@ function OrderManagement({ onNotify }: OrderManagementProps) {
               <TableCell>日期</TableCell>
               <TableCell align="right">總金額</TableCell>
               <TableCell>狀態</TableCell>
+              <TableCell align="center">操作</TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
             {orders.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={5} align="center" sx={{ py: 5 }}>
+                <TableCell colSpan={6} align="center" sx={{ py: 5 }}>
                   <Typography color="text.secondary">目前沒有訂單</Typography>
                 </TableCell>
               </TableRow>
@@ -155,12 +175,102 @@ function OrderManagement({ onNotify }: OrderManagementProps) {
                     */}
                     <Chip label={order.status} size="small" />
                   </TableCell>
+                  <TableCell align="center">
+                    {/*
+                      onClick 直接把這一列的 order 塞進 detailTarget，視窗就開了。
+
+                      不用打 API —— GET /api/admin/orders 回的 OrderResponse
+                      本來就帶著 items，詳情要的四項資訊加明細全都在這張訂單裡。
+                      （對照 UserManagement 的購買紀錄：那個的訂單不在使用者身上，
+                      所以非打 API 不可。）
+                    */}
+                    <Button size="small" onClick={() => setDetailTarget(order)}>
+                      查看詳情
+                    </Button>
+                  </TableCell>
                 </TableRow>
               ))
             )}
           </TableBody>
         </Table>
       </TableContainer>
+
+      {/*
+        訂單詳情，唯讀。照舊版 OrderManagement.vue:43-62。
+
+        open 不存布林值，直接問 detailTarget 是不是 null —— 兩者永遠一致。
+
+        底下全部用 detailTarget?.xxx（問號）：視窗關掉的瞬間 detailTarget 變 null，
+        但 MUI 的收合動畫還在跑，這段 JSX 會再被畫一次。
+        沒有問號的話那一刻會讀 null 的屬性直接壞掉。
+      */}
+      <Dialog
+        open={detailTarget !== null}
+        onClose={() => setDetailTarget(null)}
+        maxWidth="sm"
+        fullWidth
+      >
+        <DialogTitle>訂單詳情 #{detailTarget?.id}</DialogTitle>
+        <DialogContent>
+          {/*
+            四項基本資訊。舊版是 <p><strong>標籤:</strong> 值</p>，
+            這裡用兩欄的 grid 讓標籤和值對齊（標籤寬度固定 80px）。
+          */}
+          <Box
+            sx={{
+              display: 'grid',
+              gridTemplateColumns: '80px 1fr',
+              rowGap: 1.5,
+              alignItems: 'center',
+              mb: 3,
+            }}
+          >
+            <Typography color="text.secondary">顧客</Typography>
+            <Typography>{detailTarget ? getUserName(detailTarget.userId) : ''}</Typography>
+
+            <Typography color="text.secondary">日期</Typography>
+            <Typography>{formatDateTime(detailTarget?.orderDate ?? null)}</Typography>
+
+            <Typography color="text.secondary">總金額</Typography>
+            <Typography>NT$ {detailTarget?.totalAmount.toLocaleString()}</Typography>
+
+            <Typography color="text.secondary">狀態</Typography>
+            <Box>
+              <Chip label={detailTarget?.status} size="small" />
+            </Box>
+          </Box>
+
+          <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 1 }}>
+            訂購商品
+          </Typography>
+
+          {/*
+            明細格式照舊版 :54 —— 商品名 (x數量) - NT$ 單價。
+            price 是下單當時抄下來的單價，不是商品現在的價格（見 types/order.ts）。
+
+            key 用 item.id 不用 productId —— 同一張訂單理論上不會有兩筆同商品，
+            但 id 是主鍵，保證唯一。舊版用的是 productId。
+          */}
+          {detailTarget && detailTarget.items.length === 0 ? (
+            <DialogContentText>這張訂單沒有商品明細。</DialogContentText>
+          ) : (
+            detailTarget?.items.map((item) => (
+              <Paper
+                key={item.id}
+                variant="outlined"
+                sx={{ px: 2, py: 1.25, mb: 1, bgcolor: 'grey.50' }}
+              >
+                <Typography variant="body2">
+                  {item.productName} (x{item.quantity}) - NT$ {item.price.toLocaleString()}
+                </Typography>
+              </Paper>
+            ))
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDetailTarget(null)}>關閉</Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   )
 }
